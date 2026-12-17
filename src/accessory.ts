@@ -12,6 +12,9 @@ const IDX_FAN        = 3;
 // starts at 5 minutes and doubles on each further quota error, up to 1 hour.
 const QUOTA_BACKOFF_INITIAL_MS = 5 * 60_000;
 const QUOTA_BACKOFF_MAX_MS = 60 * 60_000;
+// A Retry-After from SmartThings is honored only within these bounds, so a 0 can't
+// turn the pause off and a huge value can't stop polling indefinitely.
+const RETRY_AFTER_MIN_MS = 60_000;
 
 export class WindFreeRoomACAccessory {
   private thermostatService: Service;
@@ -111,11 +114,10 @@ export class WindFreeRoomACAccessory {
 
   // ─── Polling
 
-  // force: poll even while paused, used right after a command succeeded (so the block has lifted)
+  // force: poll even while paused, used right after a command succeeded. The pause itself
+  // is only cleared once a status call succeeds.
   private async poll(force = false): Promise<void> {
-    if (force) {
-      this.resumePolling();
-    } else if (Date.now() < this.pollPausedUntil) {
+    if (!force && Date.now() < this.pollPausedUntil) {
       return;
     }
     try {
@@ -134,7 +136,9 @@ export class WindFreeRoomACAccessory {
     if (!(err instanceof SmartThingsApiError) || !err.isQuotaError) {
       return;
     }
-    const pauseMs = err.retryAfterMs ?? this.nextBackoffMs;
+    const pauseMs = err.retryAfterMs !== undefined
+      ? Math.min(Math.max(err.retryAfterMs, RETRY_AFTER_MIN_MS), QUOTA_BACKOFF_MAX_MS)
+      : this.nextBackoffMs;
     if (err.retryAfterMs === undefined) {
       this.nextBackoffMs = Math.min(this.nextBackoffMs * 2, QUOTA_BACKOFF_MAX_MS);
     }

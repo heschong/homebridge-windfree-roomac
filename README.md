@@ -112,7 +112,7 @@ Add the following platform entry to your Homebridge `config.json`:
 
 Since December 15, 2026, Samsung requires a paid Developer Plan for SmartThings API access. The individual plan includes 100,000 cloud API calls a month, shared by every API app on your SmartThings account (for example Home Assistant or other plugins).
 
-Without a plan, or once the month's quota is used up, SmartThings answers with HTTP 402. The plugin then pauses status polling — for as long as SmartThings' `Retry-After` header asks, or otherwise starting at 5 minutes and doubling up to 1 hour — and resumes as soon as a call succeeds.
+Without a plan, or once the month's quota is used up, SmartThings answers with HTTP 402. The plugin then pauses status polling — for as long as SmartThings' `Retry-After` header asks (kept between 1 minute and 1 hour), or otherwise starting at 5 minutes and doubling up to 1 hour — and resumes as soon as a call succeeds.
 
 Each status check is one API call, so `pollInterval` sets most of the plugin's usage:
 
@@ -149,6 +149,29 @@ npm test
 npm link
 npm link @heschong/homebridge-windfree-roomac   # run in your Homebridge global install directory
 ```
+
+## History
+
+### 1.0.2 — December 17, 2026
+
+- Handles SmartThings' paid API plan, which is required since December 15, 2026 (see [SmartThings API Plan](#smartthings-api-plan)):
+  - Pauses status polling on HTTP 402 (no plan, or monthly quota used up) and 429 (rate limited), using SmartThings' `Retry-After` when given (kept between 1 minute and 1 hour), otherwise 5 minutes doubling up to 1 hour. Polling resumes as soon as a call succeeds.
+  - Logs a warning that explains the Developer Plan when SmartThings answers 402.
+  - Default `pollInterval` is now 60 seconds instead of 30, and a startup warning appears when polling alone would use more than 75% of the monthly quota.
+- SmartThings API errors now show SmartThings' error code and message instead of `[object Object]`.
+- Supports Node.js 24 and 26.
+- Updated dependencies.
+
+### 1.0.1 — October 15, 2026
+
+- Turning off the Dry Mode or Fan Mode switch no longer switches the AC to auto when that mode isn't the active one.
+- SmartThings requests time out after 10 seconds instead of hanging.
+- Concurrent requests share a single token refresh, so a rotated refresh token is never reused.
+- Updated dependencies.
+
+### 1.0.0 — March 11, 2026
+
+- Initial release: thermostat (power, Cool/Heat/Auto, target temperature) plus WindFree, Dry Mode and Fan Mode switches, using the SmartThings API.
 
 ## License
 
