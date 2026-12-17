@@ -7,7 +7,13 @@ import {
   Service,
   Characteristic,
 } from 'homebridge';
-import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
+import {
+  PLATFORM_NAME,
+  PLUGIN_NAME,
+  DEFAULT_POLL_INTERVAL_S,
+  ST_MONTHLY_API_QUOTA,
+  POLL_QUOTA_WARN_FRACTION,
+} from './settings';
 import { SmartThingsClient } from './smartthings';
 import { WindFreeRoomACAccessory } from './accessory';
 
@@ -50,6 +56,9 @@ export class WindFreeRoomACPlatform implements DynamicPlatformPlugin {
       this.log.error('Missing required config: clientId, clientSecret, refreshToken');
       return;
     }
+
+    const pollIntervalS = pollInterval ?? DEFAULT_POLL_INTERVAL_S;
+    this.warnIfPollingNearQuota(pollIntervalS);
 
     const client = new SmartThingsClient(
       { clientId, clientSecret, refreshToken, deviceId },
@@ -99,7 +108,19 @@ export class WindFreeRoomACPlatform implements DynamicPlatformPlugin {
       this,
       client,
       platformAccessories,
-      pollInterval ?? 30,
+      pollIntervalS,
     );
+  }
+
+  // Polling is most of the plugin's API usage; commands and token refreshes add a little more.
+  private warnIfPollingNearQuota(pollIntervalS: number): void {
+    const pollsPerMonth = Math.round(30 * 24 * 60 * 60 / pollIntervalS);
+    if (pollsPerMonth > ST_MONTHLY_API_QUOTA * POLL_QUOTA_WARN_FRACTION) {
+      this.log.warn(
+        `pollInterval ${pollIntervalS}s means about ${pollsPerMonth.toLocaleString('en-US')} status calls a month, ` +
+        `close to or over the SmartThings Developer Plan quota of ${ST_MONTHLY_API_QUOTA.toLocaleString('en-US')} ` +
+        'calls a month (shared with any other API apps on your account). Consider 60 seconds or more.',
+      );
+    }
   }
 }

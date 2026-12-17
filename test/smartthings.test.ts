@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { SmartThingsClient } from '../src/smartthings';
+import { SmartThingsClient, SmartThingsApiError } from '../src/smartthings';
 
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -103,6 +103,38 @@ describe('SmartThingsClient', () => {
         acOptionalMode: 'windFree',
         lighting: 'on',
       });
+    });
+
+    it('reports a quota error with the SmartThings message and Retry-After', async () => {
+      mockedAxios.post = jest.fn().mockResolvedValue({
+        data: { access_token: 'tok', refresh_token: 'rt', expires_in: 86399 },
+      });
+      mockedAxios.isAxiosError = jest.fn().mockReturnValue(true) as any;
+      mockedAxios.get = jest.fn().mockRejectedValue({
+        message: 'Request failed with status code 402',
+        response: {
+          status: 402,
+          headers: { 'retry-after': '600' },
+          data: {
+            requestId: 'abc',
+            error: {
+              code: 'PaymentRequiredError',
+              message: 'This account has exceeded its API quota and is temporarily blocked.',
+              details: [],
+            },
+          },
+        },
+      });
+
+      const client = new SmartThingsClient(FAKE_CONFIG, jest.fn() as any);
+      const err = await client.getDeviceStatus().catch(e => e);
+
+      expect(err).toBeInstanceOf(SmartThingsApiError);
+      expect(err.message).toBe(
+        'Get device status failed: HTTP 402 — PaymentRequiredError — This account has exceeded its API quota and is temporarily blocked.',
+      );
+      expect(err.isQuotaError).toBe(true);
+      expect(err.retryAfterMs).toBe(600_000);
     });
   });
 

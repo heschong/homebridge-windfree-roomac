@@ -1,12 +1,17 @@
 import { PlatformAccessory, Service } from 'homebridge';
 import { WindFreeRoomACPlatform } from './platform';
-import { SmartThingsClient, DeviceStatus, fToC, cToF } from './smartthings';
+import { SmartThingsClient, SmartThingsApiError, DeviceStatus, fToC, cToF } from './smartthings';
 
 // Index positions in the platformAccessories array (matches platform.ts order)
 const IDX_THERMOSTAT = 0;
 const IDX_WINDFREE   = 1;
 const IDX_DRY        = 2;
 const IDX_FAN        = 3;
+
+// Polling pause after a quota error (HTTP 402/429) when SmartThings gives no Retry-After:
+// starts at 5 minutes and doubles on each further quota error, up to 1 hour.
+const QUOTA_BACKOFF_INITIAL_MS = 5 * 60_000;
+const QUOTA_BACKOFF_MAX_MS = 60 * 60_000;
 
 export class WindFreeRoomACAccessory {
   private thermostatService: Service;
@@ -15,6 +20,10 @@ export class WindFreeRoomACAccessory {
   private fanService: Service;
 
   private cachedStatus: DeviceStatus | null = null;
+
+  // Polling is paused until this time after a quota error
+  private pollPausedUntil = 0;
+  private nextBackoffMs = QUOTA_BACKOFF_INITIAL_MS;
 
   // Temperature range in Celsius (API reports 61-86F)
   private readonly MIN_TEMP_C = fToC(61);
@@ -102,13 +111,55 @@ export class WindFreeRoomACAccessory {
 
   // ─── Polling
 
-  private async poll(): Promise<void> {
+  // force: poll even while paused, used right after a command succeeded (so the block has lifted)
+  private async poll(force = false): Promise<void> {
+    if (force) {
+      this.resumePolling();
+    } else if (Date.now() < this.pollPausedUntil) {
+      return;
+    }
     try {
       this.cachedStatus = await this.client.getDeviceStatus();
+      this.resumePolling();
       this.pushUpdates();
     } catch (err) {
       this.platform.log.error('Failed to poll device status:', err instanceof Error ? err.message : String(err));
+      this.pauseOnQuotaError(err);
     }
+  }
+
+  // Stop polling for a while when SmartThings says the account is over its API quota,
+  // since every further request while blocked can keep the block in place.
+  private pauseOnQuotaError(err: unknown): void {
+    if (!(err instanceof SmartThingsApiError) || !err.isQuotaError) {
+      return;
+    }
+    const pauseMs = err.retryAfterMs ?? this.nextBackoffMs;
+    if (err.retryAfterMs === undefined) {
+      this.nextBackoffMs = Math.min(this.nextBackoffMs * 2, QUOTA_BACKOFF_MAX_MS);
+    }
+    this.pollPausedUntil = Date.now() + pauseMs;
+    const minutes = Math.round(pauseMs / 60_000);
+    if (err.status === 402) {
+      this.platform.log.warn(
+        `SmartThings refused API access (HTTP 402) — pausing status polling for ${minutes} min. ` +
+        'The SmartThings API requires a paid Developer Plan: subscribe in the SmartThings Developer Workspace, ' +
+        'or, if you already have one, the monthly API quota is used up; consider raising pollInterval.',
+      );
+    } else {
+      this.platform.log.warn(
+        `SmartThings rate limit hit (HTTP 429) — pausing status polling for ${minutes} min. ` +
+        'Consider raising pollInterval in the plugin config.',
+      );
+    }
+  }
+
+  private resumePolling(): void {
+    if (this.pollPausedUntil) {
+      this.platform.log.info('SmartThings API reachable again — resuming status polling');
+    }
+    this.pollPausedUntil = 0;
+    this.nextBackoffMs = QUOTA_BACKOFF_INITIAL_MS;
   }
 
   private pushUpdates(): void {
@@ -208,9 +259,10 @@ export class WindFreeRoomACAccessory {
         }[value] ?? 'auto';
         await this.client.setAirConditionerMode(mode);
       }
-      await this.poll();
+      await this.poll(true);
     } catch (err) {
       this.platform.log.error('Failed to set thermostat mode:', err instanceof Error ? err.message : String(err));
+      this.pauseOnQuotaError(err);
       throw err;
     }
   }
@@ -220,9 +272,10 @@ export class WindFreeRoomACAccessory {
     this.platform.log.info('Setting target temperature to', tempF, 'F');
     try {
       await this.client.setCoolingSetpoint(tempF);
-      await this.poll();
+      await this.poll(true);
     } catch (err) {
       this.platform.log.error('Failed to set target temperature:', err instanceof Error ? err.message : String(err));
+      this.pauseOnQuotaError(err);
       throw err;
     }
   }
@@ -231,9 +284,10 @@ export class WindFreeRoomACAccessory {
     this.platform.log.info('Setting WindFree to', on);
     try {
       await this.client.setOptionalMode(on ? 'windFree' : 'off');
-      await this.poll();
+      await this.poll(true);
     } catch (err) {
       this.platform.log.error('Failed to set WindFree mode:', err instanceof Error ? err.message : String(err));
+      this.pauseOnQuotaError(err);
       throw err;
     }
   }
@@ -248,9 +302,10 @@ export class WindFreeRoomACAccessory {
         // Only leave this mode if it's the active one; otherwise turning the switch off is a no-op
         await this.client.setAirConditionerMode('auto');
       }
-      await this.poll();
+      await this.poll(true);
     } catch (err) {
       this.platform.log.error(`Failed to set ${displayName}:`, err instanceof Error ? err.message : String(err));
+      this.pauseOnQuotaError(err);
       throw err;
     }
   }

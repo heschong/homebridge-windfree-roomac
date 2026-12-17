@@ -18,6 +18,7 @@ Temperature is displayed in Fahrenheit (the unit's native scale) but HomeKit int
 - [Homebridge](https://homebridge.io) v1.6 or later
 - Node.js 18 or later
 - A Samsung SmartThings account with the AC registered
+- A paid [SmartThings Developer Plan](#smartthings-api-plan) — required for API access since December 15, 2026
 - A SmartThings OAuth client (Client ID + Client Secret) and a valid Refresh Token
 
 ## SmartThings OAuth Setup
@@ -89,7 +90,7 @@ Add the following platform entry to your Homebridge `config.json`:
       "clientId": "your-smartthings-client-id",
       "clientSecret": "your-smartthings-client-secret",
       "refreshToken": "your-smartthings-refresh-token",
-      "pollInterval": 30
+      "pollInterval": 60
     }
   ]
 }
@@ -105,7 +106,23 @@ Add the following platform entry to your Homebridge `config.json`:
 | `clientSecret` | Yes | — | SmartThings OAuth client secret |
 | `refreshToken` | Yes | — | SmartThings OAuth refresh token |
 | `deviceId` | No | auto | SmartThings device ID. Omit to auto-discover; set explicitly if you have multiple AC units |
-| `pollInterval` | No | `30` | How often (in seconds) to poll device state (10–300) |
+| `pollInterval` | No | `60` | How often (in seconds) to poll device state (10–300). See [SmartThings API Plan](#smartthings-api-plan) |
+
+## SmartThings API Plan
+
+Since December 15, 2026, Samsung requires a paid Developer Plan for SmartThings API access. The individual plan includes 100,000 cloud API calls a month, shared by every API app on your SmartThings account (for example Home Assistant or other plugins).
+
+Without a plan, or once the month's quota is used up, SmartThings answers with HTTP 402. The plugin then pauses status polling — for as long as SmartThings' `Retry-After` header asks, or otherwise starting at 5 minutes and doubling up to 1 hour — and resumes as soon as a call succeeds.
+
+Each status check is one API call, so `pollInterval` sets most of the plugin's usage:
+
+| `pollInterval` | Status calls a month |
+|---|---|
+| 30 s | ~86,400 |
+| 60 s (default) | ~43,200 |
+| 120 s | ~21,600 |
+
+Commands from HomeKit add 1–2 calls each, plus a status check so HomeKit updates right away. The plugin logs a warning at startup if polling alone would use more than 75% of the quota.
 
 ## Token Rotation
 

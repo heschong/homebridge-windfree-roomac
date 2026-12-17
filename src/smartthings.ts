@@ -23,6 +23,31 @@ export interface DeviceStatus {
   lighting: 'on' | 'off';
 }
 
+// Error from a SmartThings call; keeps the HTTP status so callers can back off on quota errors.
+export class SmartThingsApiError extends Error {
+  constructor(message: string, readonly status?: number, readonly retryAfterMs?: number) {
+    super(message);
+    this.name = 'SmartThingsApiError';
+  }
+
+  // 402: no paid Developer Plan, or the plan's monthly quota is used up; 429: rate limited
+  get isQuotaError(): boolean {
+    return this.status === 402 || this.status === 429;
+  }
+}
+
+function parseRetryAfter(value: unknown): number | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return undefined;
+  }
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+  const date = Date.parse(String(value));
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
 export function fToC(f: number): number {
   return (f - 32) * 5 / 9;
 }
@@ -108,13 +133,49 @@ export class SmartThingsClient {
     if (axios.isAxiosError(err)) {
       const status = err.response?.status;
       const data = err.response?.data as Record<string, unknown> | undefined;
-      const apiMsg = data?.error_description ?? data?.error ?? err.message;
+      const apiMsg = this.describeApiError(data) ?? err.message;
       const hint = data?.error === 'invalid_grant'
         ? ' — update refreshToken in config.json or wait for the persisted token to be refreshed'
         : '';
-      return new Error(`${context}: HTTP ${status ?? 'unknown'} — ${apiMsg}${hint}`);
+      const retryAfterMs = parseRetryAfter(err.response?.headers?.['retry-after']);
+      return new SmartThingsApiError(`${context}: HTTP ${status ?? 'unknown'} — ${apiMsg}${hint}`, status, retryAfterMs);
     }
     return err instanceof Error ? err : new Error(String(err));
+  }
+
+  // OAuth errors use { error: string, error_description }; REST API errors use
+  // { requestId, error: { code, message, details: [{ code, message }] } }.
+  private describeApiError(data: Record<string, unknown> | undefined): string | undefined {
+    if (!data) {
+      return undefined;
+    }
+    if (typeof data.error_description === 'string') {
+      return data.error_description;
+    }
+    const error = data.error;
+    if (typeof error === 'string') {
+      return error;
+    }
+    if (error && typeof error === 'object') {
+      const e = error as { code?: unknown; message?: unknown; details?: unknown };
+      const parts = [e.code, e.message].filter(p => typeof p === 'string' && p) as string[];
+      if (Array.isArray(e.details)) {
+        for (const d of e.details as { code?: unknown; message?: unknown }[]) {
+          const detail = [d?.code, d?.message].filter(p => typeof p === 'string' && p).join(': ');
+          if (detail) {
+            parts.push(detail);
+          }
+        }
+      }
+      if (parts.length) {
+        return parts.join(' — ');
+      }
+    }
+    try {
+      return JSON.stringify(data);
+    } catch {
+      return undefined;
+    }
   }
 
   private async refreshToken(): Promise<void> {
